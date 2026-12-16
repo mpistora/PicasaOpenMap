@@ -1,72 +1,32 @@
-// =====================================================================
-//  PicasaOpenMap - geotag editing
-//  Restores the editing features of the Picasa Places panel on top of the
-//  Leaflet port: "add a place" button, drag & drop of photos from Picasa,
-//  moving an existing marker, erasing coordinates, and place search
-//  (via Nominatim / OpenStreetMap instead of the Google geocoder).
-//  Changes compared to the Leaflet port are marked with  // [geotag]
-// =====================================================================
-
+﻿/* PicasaOpenMap 2.0 | https://github.com/mpistora/PicasaOpenMap
+ * Based on the Places panel port by Martin Pistora, ai7 and ClaudiaLev (#9).
+ * Includes add-place, pointer tracking and notification code from AureLPhotog (#12).
+ * Keep ES5 for the Picasa WebBrowser control. See LICENSE and README.
+ */
 var picasa = picasa || {};
-
-// [geotag] Set to true to show a diagnostic log at the bottom of the map.
-picasa.DEBUG = false;
-
-// [geotag] Initial map view when no geotagged photo is selected
-//          (the original Google version used the USA: [40.979898, -98.261719], zoom 4).
-picasa.DEFAULT_CENTER = [40.979898, -98.261719];
-picasa.DEFAULT_ZOOM = 4;
-
-picasa._debugLines = [];
-picasa.debugShow = function (a) {
-  try {
-    if (undefined !== a) {
-      picasa._debugLines.push(String(a));
-      if (picasa._debugLines.length > 60) picasa._debugLines.shift();
-    }
-    if (!document.body) return; // shown later, on page load
-    var div = document.getElementById('debugDiv');
-    if (!div) {
-      div = document.createElement('div');
-      div.id = 'debugDiv';
-      div.style.cssText =
-        'position:absolute;bottom:0;left:0;right:0;max-height:40%;overflow-y:auto;' +
-        'background:#ffffff;opacity:0.9;font:10px Consolas,monospace;z-index:10000;' +
-        'padding:2px;white-space:pre-wrap;border-top:1px solid #999;';
-      document.body.appendChild(div);
-    }
-    div.textContent = picasa._debugLines.join('\n');
-    div.scrollTop = div.scrollHeight;
-  } catch (e) {}
-};
 picasa.initLog =
   picasa.initLog ||
   function () {
-    picasa.log = function (a) {
-      try {
-        'undefined' !== typeof console && null !== console && window.console.log(a);
-      } catch (e) {}
-      picasa.DEBUG && picasa.debugShow(a);
-    };
+    picasa.log =
+      'undefined' !== typeof console && null !== console ?
+      function (a) {
+        window.console.log(a);
+      } :
+      function () {};
   };
-showError = function(l) {
-  return (
-    picasa.log('Error: ' + l + (l && l.stack ? '\n' + l.stack : '')),
-    !1
-  );
-};
+function showError(error) {
+  var el = document.getElementById('errorDiv');
+  el.innerText = 'PicasaOpenMap: ' + (error.message || error);
+  el.style.display = 'block';
+  return false;
+}
 picasa.initLog();
-// [geotag] Also log uncaught JavaScript errors
-//          (and forward them to the diagnostic collector of the HTML page).
-picasa._prevOnError = window.onerror;
-window.onerror = function (msg, url, line, col) {
-  picasa.log('JS error: ' + msg + ' (line ' + line + (col ? ':' + col : '') + ')');
-  return picasa._prevOnError ? picasa._prevOnError.apply(this, arguments) : false;
-};
-picasa.log('geotag script loaded - IE document mode: ' + document.documentMode + ' - Leaflet: ' + (window.L ? L.version : 'missing'));
 
+L.LatLng.prototype.toUrlValue = function (precision) {
+  precision = precision || 6;
+  return this.lat.toFixed(precision) + ',' + this.wrap().lng.toFixed(precision);
+};
 var picasaInfoWindow$style = function (a, b, d, c) {
-    picasa.log('picasaInfoWindow$style -  a: ' + a + ', b: ' + b + ', d: ' + d + ', c: ' + c);
     this.bottomImage_ = a;
     this.bottomImageSize_ = b;
     this.styleClass_ = d;
@@ -77,81 +37,99 @@ var picasaInfoWindow$style = function (a, b, d, c) {
     1 < a.indexOf('macintosh') && (b = 4); -
     1 < a.indexOf('msie') && 1 > a.indexOf('opera') && (b = 0);
     this.browserAdjustment_ = b;
+
   };
+
 var picasaInfoWindow$window = L.Layer.extend({
 
   initialize: function (a, b) {
-    picasa.log('picasaInfoWindow$window -  a: ' + a + ', b: ' + b);
     this.doc_ = a;
     this.style_ = b;
     this.infoWindowWidth_ = 180;
     this.isIE_ = this.visible_ = !1;
     this.autoPanning_ = !0;
+
     this.infoWindowOffset_ = L.point(0, 0);
     var d = navigator.userAgent.toLowerCase();
     this.isIE_ = -1 < d.indexOf('msie') && 1 > d.indexOf('opera');
     this.infoWindowDiv_ = this.createInfoWindowDiv(this.infoWindowWidth_);
     this.bottomImageDiv_ = this.createInfoWindowDiv(this.style_.bottomImageSize_.width);
-    // [geotag] A click inside the info window (OK, Cancel...) must not be seen as a click on the map.
-    L.DomEvent.disableClickPropagation(this.infoWindowDiv_);
-    L.DomEvent.disableClickPropagation(this.bottomImageDiv_);
-
+    
     L.setOptions(this, { pane: 'popupPane' });
   },
 
   AttachToMap: function (a) {
-    picasa.log('picasaInfoWindow$window.AttachToMap -  a: ' + a);
     null != this.map_ &&
-      (picasa.log(
-          'implicit detach in picasaInfoWindow.window.prototype.AttachToMap'
-        ),
-        this.DetachFromMap());
+      this.DetachFromMap();
     this.map_ = a;
+
     this.addTo(a);
+
   },
-  DetachFromMap: function () {
-    picasa.log('picasaInfoWindow$window.DetachFromMap');
+
+    DetachFromMap: function () {
     this.setShow(!1);
+
     this.remove();
     this.map_ = null;
+
   },
+
   onAdd: function () {
-    picasa.log('picasaInfoWindow$window.onAdd');
-    var a = this.getPane();
+
+    // Keep the bubble above the controls even on a very narrow map.
+    var a = this.anchor_ = L.DomUtil.create('div','pom-bubble-anchor',this.map_.getContainer());
+
     a.appendChild(this.infoWindowDiv_);
+
     a.appendChild(this.bottomImageDiv_);
 
-    this.map_.on('zoomend viewreset', this.draw, this);
+    L.DomEvent.disableClickPropagation(this.infoWindowDiv_);
+    L.DomEvent.disableScrollPropagation(this.infoWindowDiv_);
+    
+    this.map_.on('move zoomend viewreset', this.draw, this);
+
   },
+
   createInfoWindowDiv: function (a) {
-    picasa.log('picasaInfoWindow$window.createInfoWindowDiv -  a: ' + a);
     var b = this.doc_.createElement('div');
     b.style.position = 'absolute';
     b.style.width = a + 'px';
+    b.style.zIndex = 1000;
     return b;
+
   },
+
   setPosition: function (a, b, d) {
     a.style.left = b + 'px';
     a.style.bottom = d + 'px';
+
   },
+
   onRemove: function () {
-    picasa.log('picasaInfoWindow$window.onRemove');
     this.infoWindowDiv_ &&
       this.infoWindowDiv_.parentNode &&
       this.infoWindowDiv_.parentNode.removeChild(this.infoWindowDiv_);
     this.bottomImageDiv_ &&
       this.bottomImageDiv_.parentNode &&
       this.bottomImageDiv_.parentNode.removeChild(this.bottomImageDiv_);
+    if (this.anchor_) L.DomUtil.remove(this.anchor_);
+    this.anchor_ = null;
     this.visible_ = !1;
 
-    this.map_.off('zoomend viewreset', this.draw, this);
+    this.map_.off('move zoomend viewreset', this.draw, this);
+
   },
+
   copy: function () {
     return new picasaInfoWindow$window(this.doc_, this.style_);
+
   },
+
   draw: function () {
-    if (this.visible_ && this.map_) {
-      var a = this.map_.latLngToLayerPoint(this.markerPoint_);
+    if (this.visible_) {
+
+      var a = this.map_.latLngToContainerPoint(this.markerPoint_);
       this.setPosition(
         this.bottomImageDiv_,
         a.x + this.infoWindowOffset_.x,
@@ -163,19 +141,27 @@ var picasaInfoWindow$window = L.Layer.extend({
         -a.y + this.infoWindowOffset_.y + this.style_.bottomImageSize_.height - 1
       );
     }
+
   },
+
   openInfoWindowOnMarker: function (a, b) {
+
     var d = L.point(a.getIcon().options.iconAnchor),
+
       c = L.point(5, 1);
     this.openInfoWindow(
+
       a.getLatLng(),
       b,
+
       L.point(d.x - c.x, d.y - c.y)
     );
+
   },
-  openInfoWindow: function (a, b, d) {
-    picasa.log('picasaInfoWindow$window.openInfoWindow -  a: ' + a);
+
+    openInfoWindow: function (a, b, d) {
     this.infoWindowDiv_ &&
+
       ((this.infoWindowOffset_ = d || L.point(0, 0)),
         (this.markerPoint_ = a),
         (a = []),
@@ -194,20 +180,28 @@ var picasaInfoWindow$window = L.Layer.extend({
         a.push(this.style_.bottomImageSize_.height.toString()),
         a.push('">'),
         (this.bottomImageDiv_.innerHTML = a.join('')),
+
         this.setShow(!0),
         this.draw());
+
   },
+
   setShow: function (a) {
     this.visible_ = a;
     this.infoWindowDiv_ &&
       ((this.infoWindowDiv_.style.display = a ? '' : 'none'),
         (this.bottomImageDiv_.style.display = a ? '' : 'none'));
+
   },
+
   isHidden: function () {
     return !this.visible_;
+
   },
+
   setAutoPanning: function (a) {
     this.autoPanning_ = a;
+
   }
 });
 window['picasaInfoWindow.remove'] = picasaInfoWindow$window.prototype.remove;
@@ -215,14 +209,6 @@ window['picasaInfoWindow.copy'] = picasaInfoWindow$window.prototype.copy;
 window['picasaInfoWindow.draw'] = picasaInfoWindow$window.prototype.draw;
 window['picasaInfoWindow.setShow'] = picasaInfoWindow$window.prototype.setShow;
 window['picasaInfoWindow.setAutoPanning'] = picasaInfoWindow$window.prototype.setAutoPanning;
-
-'undefined' === typeof Array.prototype.indexOf &&
-  (Array.prototype.indexOf = function (a, b) {
-    for (var d = b || 0, c = this.length; d < c; d++)
-      if (this[d] === a) return d;
-    return -1;
-  });
-// Default texts (Picasa may override them with localized strings in initialize()).
 var tcSearchTip = 'Search for these photos in Picasa',
   tcEraseButton = 'Erase location info',
   tcEraseTip = 'Erase map coordinates(i.e., GPS information) from these photos',
@@ -235,28 +221,10 @@ var tcSearchTip = 'Search for these photos in Picasa',
   tcPutPhotos = 'Put %d photos here?',
   tcOk = 'OK',
   tcCancel = 'Cancel';
-picasa.maptypes = [
-  'OpenStreetMap',
-  'Esri.WorldImagery',
-];
 function Size(width, height) {
   this.width = width;
   this.height = height;
 };
-
-// [geotag] Equivalent of google.maps.LatLng.toUrlValue(): "lat,lng" rounded to 6 decimals.
-picasa.toUrlValue = function (ll) {
-  ll = L.latLng(ll).wrap();
-  var r = function (x) {
-    return Math.round(x * 1e6) / 1e6;
-  };
-  return r(ll.lat) + ',' + r(ll.lng);
-};
-// [geotag] Adds a cache-busting parameter, except for data: URL thumbnails.
-picasa.thumbSrc_ = function (url) {
-  return 'data:' == url.substr(0, 5) ? url : url + '?' + new Date().getTime();
-};
-
 var picasa$geoPanelClass = function (a, b, d, c, e) {
   this.map_ = a;
   this.geocoder_ = e;
@@ -264,21 +232,21 @@ var picasa$geoPanelClass = function (a, b, d, c, e) {
     icon: d,
     draggable: !0
   };
+
   this.allMarkers_ = L.featureGroup();
   this.MarkerPicasaData_ = [];
   this.regularMarkerOptions_ = {
     icon: b,
     draggable: !0
   };
+
   this.panSize_ = new Size(0, 0);
   this.infoWindow_ = c;
+
   a = L.popup().setLatLng(L.latLng(0, 0));
   a.draw = function () {};
+
   this.hiddenOverlay_ = a;
-  this.followMove_ = null;
-  this.followClick_ = null;
-  this.pendingMarker_ = null;  // [geotag] marker waiting for confirmation (OK/Cancel window open)
-  this.pendingMessage_ = '';
   this.infoWindow_ &&
     (this.infoWindow_.DetachFromMap(), this.infoWindow_.AttachToMap(this.map_));
 };
@@ -286,85 +254,411 @@ picasa$geoPanelClass.prototype.searchMarker_ = null;
 picasa$geoPanelClass.prototype.searchMarkerPicasaData_ = null;
 picasa$geoPanelClass.prototype.SetMarkerPicasaData = function (a, b) {
   if (this.searchMarker_ === a) return (this.searchMarkerPicasaData_ = b), !0;
+
   var d = this.allMarkers_.hasLayer(a) ? this.allMarkers_.getLayerId(a) : -1;
   if (-1 === d)
     return (
-      picasa.log('SetMarkerPicasaData - Marker not found in allMarkers_ ' + a.getLatLng()),
       !1
     );
   this.MarkerPicasaData_[d] = b;
   return !0;
 };
 picasa$geoPanelClass.prototype.GetMarkerPicasaData = function (a) {
-  if (null === a || undefined === a) return picasa.log('GetMarkerPicasaData(null)'), null;
   if (this.searchMarker_ === a) return this.searchMarkerPicasaData_;
+  if (null === a) return null;
+
   var b = this.allMarkers_.hasLayer(a) ? this.allMarkers_.getLayerId(a) : -1;
   if (-1 === b)
-    return (
-      picasa.log('GetMarkerPicasaData - Marker not found in allMarkers_ ' + a.getLatLng()),
-      null
-    );
+    return null;
   return this.MarkerPicasaData_[b];
 };
 picasa$geoPanelClass.prototype.currBounds_ = null;
 picasa$geoPanelClass.prototype.timeoutID_ = 0;
 picasa$geoPanelClass.prototype.panning_ = !1;
-picasa$geoPanelClass.prototype.currNumSelected_ = 0;
+// null means the native host has not sent a selection count yet.
+picasa$geoPanelClass.prototype.currNumSelected_ = null;
 picasa.geoPanelData = null;
 var picasa$markerData = function (a, b, d, c, e) {
   this.checksum_ = a;
   this.index_ = b;
-  this.thumburl_ = d || '';
+  this.thumburl_ = d;
   this.original_latlng_ = c;
   this.num_photos_ = e;
 };
 picasa$markerData.prototype.MarkerMoved = function (a) {
   return null === this.original_latlng_ ? !0 : !this.original_latlng_.equals(a);
 };
+// Only the layer name and the fade flag belong in persistent storage.
+picasa.viewSettings = function () {
+  var key='PicasaOpenMap.view.v1', path='HKCU\\Software\\PicasaOpenMap\\View';
+  var value=null, store=null, shell=null, saved={};
+  try {
+    store=window.localStorage;
+    value=store.getItem(key);
+  } catch(e) { store=null; }
+  // IE's WebBrowser control normally has no Web Storage for file: documents.
+  if (!store && location.protocol==='file:' && document.documentMode) {
+    try {
+      shell=new ActiveXObject('WScript.Shell');
+      value=shell.RegRead(path);
+    } catch(e) {} // First run, or Windows has disabled this interface.
+  }
+  try {
+    var obj=JSON.parse(value);
+    if (obj && typeof obj.layer==='string' && typeof obj.fade==='boolean') saved=obj;
+  } catch(e) {}
+  return {
+    saved:saved,
+    save:function (name,faded) {
+      var text=JSON.stringify({layer:name,fade:!!faded});
+      try {
+        if (store) {
+          store.setItem(key,text);
+          return store.getItem(key)===text;
+        }
+        if (shell) {
+          shell.RegWrite(path,text,'REG_SZ');
+          return shell.RegRead(path)===text;
+        }
+      } catch(e) {}
+      return false;
+    }
+  };
+};
+
+// Both gestures finish here. The photo selection is written only on OK.
+picasa.placePin = function (mk, position) {
+  var g=picasa.geoPanelData;
+  if (!mk || g.searchMarker_!==mk) return;
+  picasa.stopFollowing_();
+  mk.setLatLng(position);
+  picasa.setMarkerClickThrough_(mk,false);
+  picasa.openMarkerInfoWindow(mk);
+};
+
+// A toolbar drop supplies its own destination. Picasa's optional reply
+// supplies only the thumbnail, never a second marker or a new dialog.
+picasa.dropPin = function (position) {
+  var g=picasa.geoPanelData;
+  if (g.currNumSelected_===0) return;
+  var mk=picasa.createSearchMarker(position,'','','');
+  if (!mk) return;
+  mk.toolbarDrop_=true;
+  g.pinRequestWasDrop_=true;
+  picasa.placePin(mk,position);
+  // Let the browser finish the mouse gesture before requesting the preview.
+  setTimeout(function () {
+    if (g.pendingMarker_===mk && g.searchMarker_===mk && g.pinRequestWasDrop_) {
+      picasa.notifyPicasa('addMarker',true);
+    }
+  },0);
+};
+
+picasa.receiveDropPreview = function (g, url) {
+  var mk=g.searchMarker_, data=g.searchMarkerPicasaData_;
+  if (!mk || !mk.toolbarDrop_ || g.pendingMarker_!==mk || !url || !data || data.thumburl_) return;
+  data.thumburl_=url;
+  if (!g.infoWindow_.visible_) return;
+  var box=g.infoWindow_.infoWindowDiv_, button=box.querySelector('.pom-popup button');
+  if (!button || box.querySelector('.info_window_thumb')) return;
+  var wrap=L.DomUtil.create('div','info_window_thumb');
+  var image=L.DomUtil.create('img','',wrap);
+  wrap.style.display='none';
+  button.parentNode.insertBefore(wrap,button);
+  image.onload=function () {
+    if (g.pendingMarker_===mk && box.contains(image)) {
+      wrap.style.display='';
+      picasa.fitBubble(g);
+    }
+  };
+  image.src=picasa.thumbnailUrl(url);
+};
+
+picasa.bindPinDrag = function(map) {
+  var button=document.getElementById('addMarkerDiv'), el=map.getContainer();
+  var icon=document.getElementById('addMarker');
+  icon.draggable=false;
+  icon.title=picasa.cs?'Klikněte nebo přetáhněte špendlík na mapu':'Click or drag the pin onto the map';
+  function overControl(ev,win) {
+    // Mouse capture can make elementFromPoint report the source button in IE.
+    var controls=el.querySelectorAll('.leaflet-control'), i;
+    function inside(node) {
+      var r=node.getBoundingClientRect();
+      return ev.clientX>=r.left && ev.clientX<r.right && ev.clientY>=r.top && ev.clientY<r.bottom;
+    }
+    for (i=0;i<controls.length;i++) if (inside(controls[i])) return true;
+    return win.visible_ && inside(win.infoWindowDiv_);
+  }
+  L.DomEvent.on(button,'mousedown',function(e) {
+    if (e.button!==0) return;
+    var g=picasa.geoPanelData;
+    if (!g || g.cancelDrag_) return;
+    L.DomEvent.preventDefault(e);
+    var start=map.mouseEventToContainerPoint(e), ghost=null;
+    function move(ev) {
+      var p=map.mouseEventToContainerPoint(ev);
+      if (!ghost && p.distanceTo(start)<4) return;
+      if (!ghost) {
+        ghost=L.DomUtil.create('img','pom-moving-pin',el);
+        ghost.src='mm_20_green.png';
+        ghost.alt='';
+        ghost.draggable=false;
+      }
+      ghost.style.left=Math.round(p.x-6)+'px';
+      ghost.style.top=Math.round(p.y-20)+'px';
+      L.DomEvent.preventDefault(ev);
+    }
+    function cleanup() {
+      document.removeEventListener('mousemove',move,true);
+      document.removeEventListener('mouseup',up,true);
+      document.removeEventListener('pointerup',pointerUp,true);
+      document.removeEventListener('keydown',key,true);
+      window.removeEventListener('blur',cleanup,false);
+      if (ghost && ghost.parentNode) ghost.parentNode.removeChild(ghost);
+      g.cancelDrag_=null;
+    }
+    function key(ev){if(ev.keyCode===27) cleanup();}
+    function pointerUp(ev) {
+      if (ghost && ev.pointerType==='mouse') up(ev);
+    }
+    function up(ev) {
+      if (ev.button!==0 || g.cancelDrag_!==cleanup) return;
+      cleanup();
+      if (!ghost) return; // Normal click: keep Picasa's original button handler.
+      function swallow(click) {
+        click.stopPropagation();
+        click.preventDefault();
+      }
+      document.addEventListener('click',swallow,true);
+      setTimeout(function(){document.removeEventListener('click',swallow,true);},0);
+      var p=map.mouseEventToContainerPoint(ev), size=map.getSize();
+      if (p.x<0 || p.y<0 || p.x>=size.x || p.y>=size.y || overControl(ev,g.infoWindow_)) return;
+      picasa.dropPin(map.containerPointToLatLng(p));
+    }
+    g.cancelDrag_=cleanup;
+    document.addEventListener('mousemove',move,true);
+    document.addEventListener('mouseup',up,true);
+    document.addEventListener('pointerup',pointerUp,true);
+    document.addEventListener('keydown',key,true);
+    window.addEventListener('blur',cleanup,false);
+  });
+};
+
+// Lay out the whole bubble after its thumbnail loads. Keep address text together.
+picasa.fitBubble = function (g) {
+  var map=g.map_, win=g.infoWindow_, box=win.infoWindowDiv_;
+  var size=map.getSize();
+  if (!win.visible_ || !size.x || !size.y || !box.firstChild) return;
+  var tight=size.x<286, margin=tight?6:60, address=box.querySelector('.pom-address');
+  var width=Math.min(address?310:194,Math.max(96,size.x-2*margin));
+  var foot=Math.max(22,Math.min(map.attributionControl.getContainer().offsetHeight+8,Math.floor(size.y/4)));
+  var frame=box.firstChild, img=frame.querySelector('.info_window_thumb img');
+  box.style.width=width+'px';
+  win.style_.infoWindowOffsetX_=-Math.round(width/2);
+  frame.style.maxHeight='none';
+  if (address) address.style.font='';
+  if (img) {
+    img.parentNode.style.display='';
+    img.style.maxWidth=Math.min(170,width-12)+'px';
+    img.style.maxHeight='105px';
+  }
+  // Prefer the space below the toolbar on narrow panels. A tall confirmation
+  // can overlap the toolbar if the panel is too short to show both.
+  var top=tight?Math.max(8,Math.min(124,size.y-foot-44-frame.offsetHeight)):8;
+  var room=Math.max(68,size.y-top-foot-44);
+  if (address && frame.offsetHeight>room+70) address.style.font='11px/1.15 Arial';
+  if (img && frame.offsetHeight>room) {
+    img.style.maxHeight=Math.max(26,img.offsetHeight-(frame.offsetHeight-room)-2)+'px';
+    if (address && frame.offsetHeight>room) img.parentNode.style.display='none';
+  }
+  frame.style.maxHeight=room+'px';
+  win.draw();
+  var p=map.latLngToContainerPoint(win.markerPoint_);
+  var left=p.x+win.infoWindowOffset_.x+win.style_.infoWindowOffsetX_;
+  var dx=left<margin?left-margin:Math.max(0,left+width+margin-size.x);
+  var dy=Math.min(0,p.y-top-box.offsetHeight-44) || Math.max(0,p.y+foot-size.y);
+  if (dx || dy) map.panBy([dx,dy],{animate:false});
+};
 
 function picasa_initialize(a, b, d, c, e) {
+
   picasa.initLog();
-  picasa.log('initialize');
   document.getElementById('errorDiv').innerHTML = b;
   document.getElementById('searchErrorDiv').innerHTML = d;
   document.getElementById('addMarker').setAttribute('alt', c);
-  document.getElementById('addMarker').setAttribute('title', c);
-  var h;
   try {
     try {
       eval(e);
     } catch (f) {}
-
-    // Windows7: if tiles won't load, try openstreetmap.de instead
-    //   https://leaflet-extras.github.io/leaflet-providers/preview/
-    var osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      minZoom: 0,
-      maxZoom: 19,
-      attribution: '&copy; OpenStreetMap'
-    });
-    var sat = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
-      minZoom: 0,
-      maxZoom: 19,
-      attribution: '&copy; Powered by Esri'
-    });
-    var topoMap = L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
-      maxZoom: 17,
-      attribution: '&copy; OpenStreetMap'
-    });
-
-    h = L.map('map_canvas', { zoomControl:false, zoomAnimation:false, fadeAnimation:false, markerZoomAnimation:false, layers:[osm]}).setView(picasa.DEFAULT_CENTER, picasa.DEFAULT_ZOOM);
-    var baseMaps = {
-      "OpenStreetMap": osm,
-      "OpenTopoMap": topoMap,
-      "Esri.WorldImagery": sat
+    // Set only in a local copy with appropriate service access. Never publish keys.
+    var access = {
+      czOrtho:false, language:'auto',
+      // Use an authorized Nominatim /search endpoint, or leave empty for coordinates only.
+      nominatim:'https://nominatim.openstreetmap.org/search',
+      mapy:'', mapbox:'', stadia:'', thunderforest:'', jawg:'', carto:'',
+      esriLicensed:false, osmDeApproved:false, osmMapnikApproved:false
     };
-
-    L.control.layers(baseMaps).addTo(h);
+    // Prefer Picasa's localized strings over the Windows locale.
+    var ui=[b,d,c,tcCancel].join(' ');
+    picasa.cs=access.language==='cs' || (access.language==='auto' &&
+      (/vyhledávání|zkuste prosím|zrušit|umístění/i.test(ui) ||
+       (!b && !d && !c && /^cs(-|$)/i.test(navigator.language || navigator.userLanguage || ''))));
+    picasa.searchEndpoint=access.nominatim;
+    var osmCredit = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
+    var layers = {};
+    function add(name, url, nativeZoom, credit) {
+      layers[name] = L.tileLayer(url, {
+        minZoom:-3, minNativeZoom:0, maxNativeZoom:nativeZoom, maxZoom:19,
+        attribution:credit
+      });
+      return layers[name];
+    }
+    function bkg(name, style) {
+      var t = add(name,'https://sgx.geodatenzentrum.de/wmts_topplus_open/tile/1.0.0/'+style+
+        '/default/WEBMERCATOR/{matrix}/{y}/{x}.png',18,
+        'Kartendarstellung: &copy; BKG '+new Date().getFullYear()+
+        ' <a href="https://www.govdata.de/dl-de/by-2-0">dl-de/by-2-0</a> '+
+        '<a href="https://sgx.geodatenzentrum.de/web_public/gdz/datenquellen/datenquellen_topplusopen.html">Datenquellen</a>');
+      t.options.matrix = function (d) { return d.z < 10 ? '0'+d.z : d.z; };
+      return t;
+    }
+    var first = bkg('TopPlusOpen Color','web');
+    bkg('TopPlusOpen Grey','web_grau');
+    bkg('TopPlusOpen Light','web_light');
+    bkg('TopPlusOpen Light Grey','web_light_grau');
+    add('OpenTopoMap','https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png',17,
+        osmCredit+', SRTM | <a href="https://opentopomap.org">OpenTopoMap</a> (CC BY-SA)');
+    var eox = 'https://tiles.maps.eox.at/wmts/1.0.0/';
+    var suffix = '/default/g/{z}/{y}/{x}.jpg';
+    var link = '<a href="https://maps.eox.at/">EOX::Maps</a>';
+    var terrain = link+' | Data '+osmCredit+' and <a href="https://maps.eox.at/#data">others</a>, Rendering &copy; <a href="https://eox.at">EOX</a>';
+    add('OpenStreetMap (EOX)',eox+'osm_3857'+suffix,15,link+' | Data '+osmCredit+
+        ', Rendering &copy; <a href="https://eox.at">EOX</a> and <a href="https://github.com/mapserver/basemaps">MapServer</a>');
+    add('EOX Terrain',eox+'terrain_3857'+suffix,14,terrain);
+    add('EOX Terrain Light',eox+'terrain-light_3857'+suffix,14,terrain);
+    add('Satellite 2025 (non-commercial)',eox+'s2cloudless-2025_3857'+suffix,14,
+        'EOxCloudless <a href="https://cloudless.eox.at">https://cloudless.eox.at</a> by <a href="https://eox.at">EOX IT Services GmbH</a> (Contains modified Copernicus Sentinel data 2025) <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>');
+    if (access.czOrtho) {
+      var cz=add('CZ ortho (ČÚZK)','https://ags.cuzk.gov.cz/arcgis1/rest/services/ORTOFOTO_WM/MapServer/tile/{z}/{y}/{x}',19,
+          '<a href="https://geoportal.cuzk.gov.cz/">ČÚZK, 2024–2025</a> · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>');
+      cz.options.bounds=L.latLngBounds([48.48,12.05],[51.07,18.89]);
+      cz.options.minZoom=6;
+    }
+    if (access.mapy && access.mapy.trim()) {
+      var providerCredit='<a target="_blank" href="https://api.mapy.com/copyright">&copy; Seznam.cz a.s. a další</a>';
+      var providerLogo=L.control({position:'bottomleft'});
+      providerLogo.onAdd=function(){
+        var a=L.DomUtil.create('a');
+        a.href='https://mapy.com/';
+        a.target='_blank';
+        a.innerHTML='<img alt="Mapy.com" height="32" style="height:32px;display:block" src="https://api.mapy.com/img/api/logo.svg">';
+        L.DomEvent.disableClickPropagation(a);
+        return a;
+      };
+      var addProviderLayer=function(style,label) {
+        var url='https://api.mapy.com/v1/maptiles/'+style+'/256/{z}/{x}/{y}?lang='+
+          (picasa.cs?'cs':'en')+'&apikey='+encodeURIComponent(access.mapy.trim());
+        var layer=add('Mapy.com '+label,url,19,providerCredit);
+        layer.on('add',function(){providerLogo.addTo(h);});
+        layer.on('remove',function(){providerLogo.remove();});
+      };
+      addProviderLayer('outdoor','Outdoor');
+      addProviderLayer('aerial','Aerial');
+    }
+    if (access.mapbox && /^pk\./.test(access.mapbox)) {
+      var mb=add('Mapbox Satellite','https://api.mapbox.com/v4/mapbox.satellite/{z}/{x}/{y}.jpg90?access_token='+encodeURIComponent(access.mapbox),19,
+        '<a href="https://www.mapbox.com/">© Mapbox</a> · '+osmCredit+
+        ' · © Maxar · <a id="mbFeedback" target="_blank" href="https://apps.mapbox.com/feedback/">Improve this map</a>');
+      var brand=L.control({position:'bottomleft'});
+      brand.onAdd=function(){
+        var a=L.DomUtil.create('a');
+        a.href='https://www.mapbox.com/';a.target='_blank';
+        a.innerHTML='<img width="85" height="21" src="mapbox.svg" alt="Mapbox">';
+        L.DomEvent.disableClickPropagation(a);
+        return a;
+      };
+      function updateFeedback() {
+        var a=document.getElementById('mbFeedback'), p=h.getCenter().wrap();
+        if(a) a.href='https://apps.mapbox.com/feedback/#/'+p.lng+'/'+p.lat+'/'+h.getZoom();
+      }
+      mb.on('add',function(){brand.addTo(h);h.on('moveend',updateFeedback);setTimeout(updateFeedback,0);});
+      mb.on('remove',function(){h.off('moveend',updateFeedback);brand.remove();});
+    }
+    if (access.osmMapnikApproved) add('OpenStreetMap Mapnik','https://tile.openstreetmap.org/{z}/{x}/{y}.png',19,osmCredit);
+    if (access.osmDeApproved) add('OpenStreetMap DE','https://tile.openstreetmap.de/{z}/{x}/{y}.png',18,osmCredit);
+    if (access.esriLicensed) {
+      var arc = 'https://server.arcgisonline.com/ArcGIS/rest/services/';
+      var tail = '/MapServer/tile/{z}/{y}/{x}';
+      add('Esri WorldTopoMap',arc+'World_Topo_Map'+tail,19,'Tiles &copy; Esri, HERE, Garmin, USGS, NGA, EPA, NPS and the GIS User Community');
+      add('Esri WorldImagery',arc+'World_Imagery'+tail,19,'Tiles &copy; Esri, Maxar, Earthstar Geographics and the GIS User Community');
+    }
+    if (access.carto) {
+      var carto = 'https://basemaps.cartocdn.com/';
+      var ct = '/{z}/{x}/{y}.png?key='+encodeURIComponent(access.carto);
+      var cc = osmCredit+', &copy; <a href="https://carto.com/attribution/">CARTO</a>';
+      add('CARTO Voyager',carto+'rastertiles/voyager'+ct,19,cc);
+      add('CARTO Positron',carto+'light_all'+ct,19,cc);
+      add('CARTO Positron (no labels)',carto+'light_nolabels'+ct,19,cc);
+    }
+    if (access.stadia) {
+      var st = 'https://tiles.stadiamaps.com/tiles/';
+      var sk = '?api_key='+encodeURIComponent(access.stadia);
+      var sc = '&copy; <a href="https://stadiamaps.com/">Stadia Maps</a>, &copy; <a href="https://openmaptiles.org/">OpenMapTiles</a>, '+osmCredit;
+      add('Stadia Outdoors',st+'outdoors/{z}/{x}/{y}.png'+sk,19,sc);
+      add('Stadia Alidade Smooth',st+'alidade_smooth/{z}/{x}/{y}.png'+sk,19,sc);
+      add('Stadia Alidade Satellite',st+'alidade_satellite/{z}/{x}/{y}.jpg'+sk,19,
+        '&copy; CNES, Distribution Airbus DS, &copy; Airbus DS, &copy; PlanetObserver (Contains Copernicus Data) | '+sc);
+    }
+    if (access.jawg) add('Jawg Terrain','https://tile.jawg.io/jawg-terrain/{z}/{x}/{y}.png?access-token='+encodeURIComponent(access.jawg),19,
+      '<a href="https://jawg.io" title="Tiles Courtesy of Jawg Maps">&copy; Jawg Maps</a>, '+osmCredit);
+    if (access.thunderforest) add('Thunderforest Outdoors','https://api.thunderforest.com/outdoors/{z}/{x}/{y}.png?apikey='+encodeURIComponent(access.thunderforest),19,
+      '&copy; <a href="https://www.thunderforest.com/">Thunderforest</a>, '+osmCredit);
+    var h = L.map('map_canvas', {
+      zoomControl:false, zoomAnimation:false, fadeAnimation:false, markerZoomAnimation:false,
+      minZoom:-3, maxZoom:19, trackResize:true
+    });
+    var preferences=picasa.viewSettings(), saved=preferences.saved;
+    var activeName=Object.prototype.hasOwnProperty.call(layers,saved.layer)?saved.layer:'TopPlusOpen Color';
+    first=layers[activeName];
+    first.addTo(h);
+    picasa.osmAttribution=(picasa.cs?'Hledání':'Search')+' · Nominatim '+osmCredit;
+    var fade = L.layerGroup();
+    var overlays = {};
+    overlays[picasa.cs ? 'Zesvětlit mapu' : 'Fade map'] = fade;
+    h.getContainer().style.backgroundColor = '#fff';
+    fade.on('add remove', function (ev) {
+      h.getPane('tilePane').style.opacity = ev.type === 'add' ? '0.44' : '1';
+    });
+    var switcher = L.control.layers(layers, overlays).addTo(h);
+    var status = L.DomUtil.create('div','tile-warning',switcher.getContainer().querySelector('.leaflet-control-layers-list'));
+    var errors = 0;
+    h.on('baselayerchange',function () {errors=0;status.innerText='';});
+    for (var name in layers) if (Object.prototype.hasOwnProperty.call(layers,name)) {
+      layers[name].on('tileerror',function () {
+        if (h.hasLayer(this) && ++errors>=3) status.innerText=picasa.cs ? 'Chybí dlaždice. Zkuste jinou mapu.' : 'Missing tiles. Try another map.';
+      }).on('tileload',function () {if(h.hasLayer(this)){errors=0;status.innerText='';}});
+    }
+    if (first.options.bounds) h.setView(first.options.bounds.getCenter(),first.options.minZoom);
+    else h.setView([40.979898, -98.261719], 4);
+    if (saved.fade) fade.addTo(h);
+    h.on('baselayerchange overlayadd overlayremove',function(ev) {
+      if (ev.type==='baselayerchange') activeName=ev.name;
+      else if(ev.layer!==fade) return;
+      preferences.save(activeName,h.hasLayer(fade));
+    });
     L.control.zoom().addTo(h);
-    L.control.scale().addTo(h);
-
-    // [geotag] The "add a place" button becomes a Leaflet control below the zoom buttons
-    //          (the Leaflet port detached it from the page, so it was invisible).
+    L.control.scale({imperial:false}).addTo(h);
+    h.on('dragstart zoomstart', function () {
+      var g = picasa.geoPanelData;
+      if (g && !g.fitting_) g.manualView_ = true;
+    });
+    h.on('resize', function () {
+      var g = picasa.geoPanelData;
+      if (g && g.infoWindow_.visible_) return picasa.fitBubble(g);
+      if (g && g.viewBounds_ && !g.pendingMarker_ && !g.searchMarker_ && !g.mapOnlyView_) {
+        picasa.fitPhotos(g, !g.deferredFit_);
+      }
+    });
     var AddMarkerControl = L.Control.extend({
       options: { position: 'topleft' },
       onAdd: function () {
@@ -378,11 +672,14 @@ function picasa_initialize(a, b, d, c, e) {
       }
     });
     new AddMarkerControl().addTo(h);
-    // [geotag] Click on the map: moves the marker that is waiting for confirmation.
+    picasa.bindPinDrag(h);
     h.on('click', function (ev) {
-      picasa.handleMapClick_(ev);
+      var g = picasa.geoPanelData;
+      if (g && g.pendingMarker_ && !g.followMove_) {
+        g.pendingMarker_.setLatLng(ev.latlng);
+        picasa.handleDragEnd.call(g.pendingMarker_);
+      }
     });
-
     b = L.icon({
       iconUrl: 'mm_20_red.png',
       iconSize: [12, 20],
@@ -401,6 +698,7 @@ function picasa_initialize(a, b, d, c, e) {
     });
     var k = new picasaInfoWindow$style(
         'bottom_image.gif',
+
         new Size(24, 24),
         'info_window_bottom_image',
         -50
@@ -411,225 +709,240 @@ function picasa_initialize(a, b, d, c, e) {
       b,
       d,
       m,
-      null // the Google geocoder is replaced by Nominatim (see picasa.search)
+      null
     );
     picasa.scriptQueue.scheduleQueueProcessing();
-  } catch (l) {
-    return showError(l);
-  }
-  document.getElementById('errorDiv').style.display = 'none';
-  document.getElementById('addMarkerDiv').style.display = 'block';
-  return !0;
+    document.getElementById('errorDiv').style.display = 'none';
+    return true;
+  } catch (error) { return showError(error); }
 }
-
-// [geotag] Sends a marker's info to Picasa through the hidden div.
-picasa.notifyMarker_ = function (marker, data) {
-  var b = document.getElementById('hiddenDiv');
-  b &&
-    (b.setAttribute('checksum', data.checksum_.toString()),
-      b.setAttribute('latlng', picasa.toUrlValue(marker.getLatLng())),
-      b.setAttribute('markindex', data.index_.toString()),
-      picasa.notifyPicasa('hiddenDiv'));
+picasa.resetEdit = function () {
+  var g = picasa.geoPanelData;
+  if (g.cancelDrag_) g.cancelDrag_();
+  g.lookupPending_=false;
+  g.pendingQuery_=null;
+  if (picasa.cancelLookup) picasa.cancelLookup();
+  picasa.searchId = (picasa.searchId || 0) + 1;
+  document.getElementById('searchErrorDiv').style.display = 'none';
+  document.getElementById('map_canvas').style.opacity = '1';
+  var old = g.pendingMarker_;
+  if (old && old !== g.searchMarker_) {
+    var data = g.GetMarkerPicasaData(old);
+    if (data) old.setLatLng(data.original_latlng_).setIcon(g.regularMarkerOptions_.icon);
+  }
+  g.pendingMarker_ = null;
+  g.previewIndex_ = null;
+  g.infoWindow_.setShow(false);
+  picasa.removeSearchMarker();
 };
 picasa.handleClick = function () {
-  var a = picasa.geoPanelData.GetMarkerPicasaData(this);
-  picasa.log('handleClick - data: ' + (a ? a.checksum_ : 'null'));
-  if (a)
-    if (0 < a.thumburl_.length)
-      picasa.openMarkerInfoWindow(this, '', 'Place photos to this new mark');
-    else
-      picasa.notifyMarker_(this, a);
+  var g = picasa.geoPanelData, data = g.GetMarkerPicasaData(this);
+  if (!data) return;
+  if (g.pendingMarker_ === this) return picasa.handleDragEnd.call(this);
+  picasa.resetEdit();
+  if (data.thumburl_) return picasa.openMarkerInfoWindow(this);
+  picasa.requestThumb(this,data);
+};
+picasa.requestThumb = function (marker,data) {
+  var g=picasa.geoPanelData;
+  var h = document.getElementById('hiddenDiv');
+  h.setAttribute('checksum', String(data.checksum_));
+  h.setAttribute('latlng', marker.getLatLng().toUrlValue());
+  h.setAttribute('markindex', String(data.index_));
+  g.previewIndex_ = data.index_;
+  picasa.notifyPicasa('hiddenDiv');
 };
 picasa.handleDragStart = function () {
-  picasa.log('handleDragStart');
-  picasa.geoPanelData.infoWindow_.setShow(!1);
-  // [geotag] green marker while dragging (as in the Google version)
-  this.setIcon(picasa.geoPanelData.searchMarkerOptions_.icon);
+  var g = picasa.geoPanelData;
+  if (g.pendingMarker_ !== this) picasa.resetEdit();
+  g.infoWindow_.setShow(false);
 };
 picasa.handleDragEnd = function () {
-  var a = picasa.geoPanelData.GetMarkerPicasaData(this);
-  picasa.log('handleDragEnd - ' + picasa.toUrlValue(this.getLatLng()));
-  if (a)
-    if (0 < a.thumburl_.length)
-      picasa.openMarkerInfoWindow(this, '', 'Place photos to this new mark');
-    else
-      picasa.notifyMarker_(this, a);
+  var g=picasa.geoPanelData, data=g.GetMarkerPicasaData(this);
+  picasa.openMarkerInfoWindow(this);
+  if (data && !data.thumburl_ && this!==g.searchMarker_ && g.previewIndex_!==data.index_)
+    picasa.requestThumb(this,data);
 };
-// [geotag] Until OK is clicked, a click on the map moves the pending marker
-//          (new place or dragged existing marker) and refreshes the info window.
-picasa.handleMapClick_ = function (ev) {
-  var g = picasa.geoPanelData;
-  if (!g || g.followMove_) return; // the "follow the mouse" mode already handles this click
-  var mk = g.pendingMarker_;
-  if (!mk || !g.map_.hasLayer(mk)) return;
-  picasa.log('map click: marker moved to ' + picasa.toUrlValue(ev.latlng));
-  mk.setLatLng(ev.latlng);
-  picasa.openMarkerInfoWindow(mk, '', g.pendingMessage_);
+picasa.escape = function (s) {
+  return String(s).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
 };
-// [geotag] Called when OK is clicked: the marker is no longer pending.
-picasa.confirmed_ = function () {
-  picasa.log('OK clicked');
-  picasa.geoPanelData && (picasa.geoPanelData.pendingMarker_ = null);
+picasa.thumbnailUrl = function (value) {
+  var url=String(value);
+  return /^data:/i.test(url) ? url : url+(url.indexOf('?')<0?'?':'&')+Date.now();
 };
-picasa.cancelMarker = function (a) {
-  picasa.log('cancelMarker - ' + a);
-  var g = picasa.geoPanelData;
-  g.infoWindow_.setShow(!1);
-  g.pendingMarker_ = null;
-  a = Number(a);
-  // [geotag] Cancel on a new place: remove the green marker.
-  if (-1 === a) {
-    picasa.removeSearchMarker();
-    return;
+picasa.openMarkerInfoWindow = function (marker) {
+  var g = picasa.geoPanelData, data = g.GetMarkerPicasaData(marker);
+  if (!data) return;
+  var adding = marker === g.searchMarker_, moving = !adding && data.MarkerMoved(marker.getLatLng());
+  var amount = data.num_photos_ || 1, multi = amount > 1;
+  var title = adding ? (multi ? tcPutPhotos : tcPutPhoto) :
+    moving ? (multi ? tcMovePhotos : tcMovePhoto) : (multi ? tcPhotosHere : tcPhotoHere);
+  var esc = picasa.escape, checksum = esc(data.checksum_);
+  var html = '<div class="info_window_title">' + esc(title.replace('%d',amount)) + '</div>';
+  if (adding && marker.placeLabel) html = '<div class="pom-address" title="'+esc(marker.placeLabel)+'">'+esc(marker.placeLabel)+'</div>'+html;
+  if (data.thumburl_) {
+    var url=picasa.thumbnailUrl(data.thumburl_);
+    var img = '<img style="max-width:170px;max-height:105px" src="' + esc(url) + '">';
+    html += '<div class="info_window_thumb">' + (adding ? img :
+      '<a href="showphotos:' + checksum + '" title="' + esc(tcSearchTip) + '">' + img + '</a>') + '</div>';
   }
-  if (g.map_ && g.allMarkers_.hasLayer(a)) {
-    var mk = g.allMarkers_.getLayer(a);
-    var b = g.GetMarkerPicasaData(mk);
-    null !== b &&
-      (mk.setIcon(g.regularMarkerOptions_.icon),
-        b.MarkerMoved(mk.getLatLng()) &&
-        (mk.setLatLng(b.original_latlng_), g.map_.panTo(b.original_latlng_)));
-  }
-};
-
-// [geotag] Rewritten for readability. Two cases:
-//   - new place or moved marker -> "Put/Move photo here?" + OK (geotag: link) / Cancel
-//   - existing marker           -> thumbnail + "Erase location info" button (cleargeotag: link)
-picasa.openMarkerInfoWindow = function (marker, address, message) {
-  var g = picasa.geoPanelData;
-  var data = g.GetMarkerPicasaData(marker);
-  picasa.log('openMarkerInfoWindow - message: ' + message + ', data: ' + (data ? data.checksum_ : 'null'));
-  if (null === marker || null === data || !data.thumburl_ || 0 == data.thumburl_.length) return;
-  var html = [];
-  var thumb = picasa.thumbSrc_(data.thumburl_);
-  var showLink = -1 != data.checksum_ ? '"showphotos:' + data.checksum_ + '"' : '';
-  var thumbHtml = showLink ?
-    '<a href=' + showLink + ' title="' + tcSearchTip + '"><img src="' + thumb + '"></a>' :
-    '<img src="' + thumb + '">';
-  var pos = marker.getLatLng();
-
-  if (marker === g.searchMarker_ || data.MarkerMoved(pos)) {
+  if (adding || moving) {
     g.pendingMarker_ = marker;
-    g.pendingMessage_ = message || 'Place photos to this new mark';
-    var title = -1 != data.index_ ?
-      (1 < data.num_photos_ ? tcMovePhotos : tcMovePhoto) :
-      (1 < data.num_photos_ ? tcPutPhotos : tcPutPhoto);
-    1 < data.num_photos_ && (title = title.replace('%d', data.num_photos_.toString()));
-    // Picasa intercepts this link to write the coordinates into the photos.
-    var geotagLink = '"geotag:' + data.checksum_ + ',' + picasa.toUrlValue(pos) + '"';
-    picasa.log('OK link: ' + geotagLink);
-    html.push('<table border="0" cellpadding="1" cellspacing="2" width="180">');
-    html.push('<tr><td colspan="2" width="100%" class="info_window_title" nowrap>' + title + '</td></tr>');
-    html.push('<tr><td colspan="2"><div class="info_window_thumb">' + thumbHtml + '</div></td></tr>');
-    html.push('<tr>');
-    html.push('<td width="50%"><a href=' + geotagLink + ' onclick="picasa.confirmed_()"><div class="info_window_footer_button">' + tcOk + '</div></a></td>');
-    html.push('<td width="50%"><a href="javascript:picasa.cancelMarker(' + data.index_ + ');"><div class="info_window_footer_button">' + tcCancel + '</div></a></td>');
-    html.push('</tr></table>');
+    if (moving) marker.setIcon(g.searchMarkerOptions_.icon);
+    html += '<button onclick="picasa.confirmGeotag()">' + esc(tcOk) + '</button> ' +
+      '<button onclick="picasa.cancelMarker()" title="' +
+      (marker.searchResult ? (picasa.cs?'Jen mapa bez změny fotky. Příště zkuste @Praha.':'Map only, no photo change. Try @Paris next time.') : esc(tcCancel)) +
+      '">' + esc(tcCancel) + '</button>';
   } else {
-    g.pendingMarker_ === marker && (g.pendingMarker_ = null);
-    var here = 1 < data.num_photos_ ?
-      tcPhotosHere.replace('%d', data.num_photos_.toString()) :
-      tcPhotoHere;
-    html.push('<table border="0" cellpadding="1" cellspacing="2" width="180">');
-    html.push('<tr><td colspan="3" width="100%" class="info_window_title" nowrap>');
-    html.push('<a href="javascript:picasa.geoPanelData.infoWindow_.setShow(false)">');
-    html.push('<img width="14" height="13" title="' + tcCloseTip + '" src="close.gif" class="info_window_close"></a>');
-    html.push(here + '</td></tr>');
-    html.push('<tr><td colspan="3"><div class="info_window_thumb">' + thumbHtml + '</div></td></tr>');
-    if (-1 != data.checksum_) {
-      // [geotag] "Erase location info" button re-enabled
-      html.push('<tr><td width="10%"></td><td width="80%">');
-      html.push('<a href="cleargeotag:' + data.checksum_ + '" title="' + tcEraseTip + '">');
-      html.push('<div class="info_window_footer_button">' + tcEraseButton + '</div></a>');
-      html.push('</td><td width="10%"></td></tr>');
-    }
-    html.push('</table>');
+    g.pendingMarker_ = null;
+    marker.setIcon(g.regularMarkerOptions_.icon);
+    html += '<button title="' + esc(tcCloseTip) + '" onclick="picasa.cancelMarker()">&#215;</button> ' +
+      '<a href="cleargeotag:' + checksum + '" title="' + esc(tcEraseTip) + '">' + esc(tcEraseButton) + '</a>';
   }
-  g.infoWindow_.openInfoWindowOnMarker(marker, html.join(''));
-  // [geotag] Pans the map if the info window is out of view.
-  try {
-    g.infoWindow_.autoPanning_ && g.map_.panInside &&
-      g.map_.panInside(pos, { paddingTopLeft: [140, 230], paddingBottomRight: [60, 20], animate: false });
-  } catch (e) {}
+  g.infoWindow_.openInfoWindowOnMarker(marker, '<div class="pom-popup">' + html + '</div>');
+  var box=g.infoWindow_.infoWindowDiv_, image=box.querySelector('.info_window_thumb img');
+  if (image && !image.complete) image.onload=function(){
+    if (box.contains(image)) picasa.fitBubble(g);
+  };
+  picasa.fitBubble(g);
 };
-picasa.removeMarkersFromMap = function (a) {
-  a.clearLayers();
-  // [geotag] also removes the old, empty group from the map
-  picasa.geoPanelData.map_ && picasa.geoPanelData.map_.hasLayer(a) && picasa.geoPanelData.map_.removeLayer(a);
+picasa.confirmGeotag = function () {
+  var g = picasa.geoPanelData, marker = g.pendingMarker_;
+  if (!marker) return;
+  var data = g.GetMarkerPicasaData(marker);
+  if (!data) return;
+  g.infoWindow_.setShow(false);
+  g.pendingMarker_ = null;
+  g.savedPosition_ = marker.getLatLng().toUrlValue();
+  if (marker !== g.searchMarker_) {
+    data.original_latlng_ = marker.getLatLng();
+    marker.setIcon(g.regularMarkerOptions_.icon);
+  } else picasa.removeSearchMarker();
+  picasa.sendGeotag('geotag:' + data.checksum_ + ',' + g.savedPosition_);
+};
+picasa.sendGeotag = function (url) {
+  window.location.href = url;
+};
+picasa.cancelMarker = function () {
+  var g=picasa.geoPanelData, m=g.pendingMarker_;
+  var restore=m && m!==g.searchMarker_;
+  picasa.resetEdit();
+  if (restore) g.map_.panTo(m.getLatLng(),{animate:false});
 };
 picasa.beginAddingMarkers = function () {
-  picasa.log('beginAddingMarkers');
-  try {
-    picasa.geoPanelData.map_ &&
-      (picasa.removeMarkersFromMap(picasa.geoPanelData.allMarkers_),
-        picasa.removeSearchMarker(),
-        (picasa.geoPanelData.pendingMarker_ = null),
-        (picasa.geoPanelData.allMarkers_ = L.featureGroup()),
-        (picasa.geoPanelData.searchMarker_ = null),
-        (picasa.geoPanelData.MarkerPicasaData_ = []),
-        picasa.geoPanelData.infoWindow_ &&
-        (picasa.geoPanelData.infoWindow_.DetachFromMap(),
-          picasa.geoPanelData.infoWindow_.AttachToMap(picasa.geoPanelData.map_)),
-        null === picasa.geoPanelData.currBounds_ &&
-        (picasa.geoPanelData.currBounds_ = L.latLngBounds()));
-  } catch (l) { return showError(l); }
+  var g = picasa.geoPanelData;
+  if (!g) return;
+  picasa.resetEdit();
+  g.mapOnlyView_=false;
+  g.viewBounds_ = null;
+  g.map_.removeLayer(g.allMarkers_);
+  g.allMarkers_.clearLayers();
+  g.allMarkers_ = L.featureGroup();
+  g.MarkerPicasaData_ = [];
+  picasa.picasaIndexToLayer_ = {};
+  g.currBounds_ = L.latLngBounds([]);
+  g.keys_ = {};
+  g.overlap_ = false;
 };
-picasa.addMarker = function (a, b, d, c) {
-  picasa.log('addMarker - lat: ' + a + ', lng: ' + b + ', checksum: ' + d + ', nb: ' + c);
-  try {
-    if (picasa.geoPanelData.map_) {
-      var e = L.latLng(a, b);
-      null === picasa.geoPanelData.currBounds_ && (picasa.geoPanelData.currBounds_ = L.latLngBounds());
-      picasa.geoPanelData.currBounds_.extend(e);
-      var opts = {
-        icon: picasa.geoPanelData.regularMarkerOptions_.icon,
-        draggable: !0 // [geotag] markers can be dragged again
-      };
-      var mk = L.marker(e, opts);
-      picasa.geoPanelData.allMarkers_.addLayer(mk);
-      var id = picasa.geoPanelData.allMarkers_.getLayerId(mk);
-      picasa.geoPanelData.SetMarkerPicasaData(mk, new picasa$markerData(d, id, '', e, c));
-      mk.on('click', picasa.handleClick);
-      mk.on('dragstart', picasa.handleDragStart); // [geotag]
-      mk.on('dragend', picasa.handleDragEnd);     // [geotag]
-    }
-  } catch (l) { return showError(l); }
+picasa.addMarker = function (lat, lng, checksum, count) {
+  var g = picasa.geoPanelData;
+  if (!g || !g.currBounds_ || lat == null || lng == null ||
+      !isFinite(lat) || !isFinite(lng) || Math.abs(lat)>90 || Math.abs(lng)>180) return;
+  var pos = L.latLng(+lat, +lng);
+  g.currBounds_.extend(pos);
+  var key = 'id:' + checksum;
+  var point = 'point:' + pos.toUrlValue();
+  if (g.previous_ && (g.previous_[key] || g.previous_[point])) g.overlap_ = true;
+  if (checksum != null && checksum != -1) g.keys_[key] = true;
+  g.keys_[point] = true;
+  var marker = L.marker(pos, {icon:g.regularMarkerOptions_.icon, draggable:true});
+  g.allMarkers_.addLayer(marker);
+  var index = g.allMarkers_.getLayerId(marker);
+  picasa.picasaIndexToLayer_[index] = marker;
+  g.SetMarkerPicasaData(marker, new picasa$markerData(checksum, index, '', pos, count));
+  marker.on('click', picasa.handleClick);
+  marker.on('dragstart', picasa.handleDragStart);
+  marker.on('dragend', picasa.handleDragEnd);
 };
-picasa.endAddingMarkers = function (a) {
-  picasa.log('endAddingMarkers -  a: ' + a);
+
+picasa.fitPhotos = function (g, keep) {
+  var map = g.map_, bounds = g.viewBounds_, size = map.getSize();
+  if (!size.x || !size.y) { g.deferredFit_ = !keep; return; }
+  g.deferredFit_ = false;
+  map.stop();
+  var x = Math.min(20, Math.floor(size.x / 6));
+  var top = Math.min(144, Math.floor(size.y / 3));
+  var attribution = map.attributionControl.getContainer();
+  var bottom = Math.min(Math.max(86, attribution.offsetHeight+12), Math.floor(size.y / 3));
+  var nw = map.latLngToContainerPoint(bounds.getNorthWest());
+  var se = map.latLngToContainerPoint(bounds.getSouthEast());
+  if (keep && nw.x >= x && se.x <= size.x-x && nw.y >= top && se.y <= size.y-bottom) return;
+  g.fitting_ = true;
   try {
-    var b = picasa.geoPanelData.allMarkers_.getLayers().length;
-    if (b > 0) {
-      picasa.geoPanelData.map_.fitBounds(picasa.geoPanelData.currBounds_,
-        { maxZoom: 15, padding: [10, 10] });
-      picasa.geoPanelData.allMarkers_.addTo(picasa.geoPanelData.map_);
-    }
-    picasa.geoPanelData.currBounds_ = null;
-  } catch (l) { return showError(l); }
+    map.fitBounds(bounds, {
+      paddingTopLeft:[x,top], paddingBottomRight:[x,bottom],
+      maxZoom:keep ? map.getZoom() : 15, animate:false
+    });
+  } finally { g.fitting_ = false; }
+};
+picasa.endAddingMarkers = function (fitRequested) {
+  var g = picasa.geoPanelData;
+  if (!g || !g.currBounds_) return;
+  var bounds = g.currBounds_;
+  g.currBounds_ = null;
+  var saved = g.savedPosition_ && g.keys_['point:' + g.savedPosition_];
+  g.previous_ = g.keys_;
+  g.savedPosition_ = null;
+  if (!bounds.isValid()) return;
+  g.viewBounds_ = bounds;
+
+  // No folder ID is exposed. Use the original fit hint and shared markers.
+  // Never preserve zoom at the expense of a marker outside the viewport.
+  var keep = !!(saved || (g.overlap_ && (!fitRequested || g.manualView_)));
+  if (!keep) g.manualView_ = false;
+  g.map_.invalidateSize({pan:false, animate:false});
+  picasa.fitPhotos(g, keep);
+  g.allMarkers_.addTo(g.map_);
 };
 picasa.updateMarker = function (a, b) {
-  picasa.log('updateMarker -  a: ' + a + ', b: ' + (b ? String(b).substr(0, 60) : b));
   a = Number(a);
-  if (picasa.geoPanelData.map_ && picasa.geoPanelData.allMarkers_.hasLayer(a)) {
-    var d = picasa.geoPanelData.allMarkers_.getLayer(a);
-    picasa.geoPanelData.GetMarkerPicasaData(d).thumburl_ = b || '';
-    picasa.openMarkerInfoWindow(d, '', 'Place photos to this new mark');
+  var d = picasa.picasaIndexToLayer_ && picasa.picasaIndexToLayer_[a];
+  if (picasa.geoPanelData.map_ && d) {
+    picasa.geoPanelData.GetMarkerPicasaData(d).thumburl_ = b;
+    if (picasa.geoPanelData.previewIndex_ === a && (!picasa.geoPanelData.pendingMarker_ || picasa.geoPanelData.pendingMarker_===d)) picasa.openMarkerInfoWindow(d);
   }
 };
 picasa.handlePanning = function () {
-  picasa.geoPanelData.panning_ &&
-    null !== picasa.geoPanelData.map_ &&
-    // [geotag] Leaflet expects a point, not two numbers
-    picasa.geoPanelData.map_.panBy(
-      [-picasa.geoPanelData.panSize_.width, -picasa.geoPanelData.panSize_.height],
-      { animate: false }
-    );
+  var g = picasa.geoPanelData;
+  if (g.panning_) g.map_.panBy([-g.panSize_.width, -g.panSize_.height], {animate:false});
 };
-
-// [geotag] "Follow the mouse" mode after clicking the add-a-place button.
+// Leaflet's translated map pane is a separate stacking context below the controls.
+// Temporarily move just the moving pin outside it. All controls stay clickable.
+picasa.floatPin = function (g, mk) {
+  var map=g.map_, el=mk.getElement();
+  if (!el) return;
+  var parent=el.parentNode, front=document.createElement('div');
+  front.className='picasa-floating-pin';
+  front.style.cssText='position:absolute;left:0;top:0;z-index:1600;pointer-events:none';
+  function align() {
+    L.DomUtil.setPosition(front,map.layerPointToContainerPoint(L.point(0,0)));
+  }
+  map.getContainer().appendChild(front);
+  front.appendChild(el);
+  align();
+  map.on('move viewreset',align);
+  g.releasePin_=function(){
+    map.off('move viewreset',align);
+    if(el.parentNode===front && map.hasLayer(mk)) parent.appendChild(el);
+    if(front.parentNode) front.parentNode.removeChild(front);
+    picasa.setMarkerClickThrough_(mk,false);
+    g.releasePin_=null;
+  };
+};
 picasa.stopFollowing_ = function () {
   var g = picasa.geoPanelData;
   if (!g || !g.map_) return;
+  if (g.releasePin_) g.releasePin_();
   g.followMove_ && (g.map_.off('mousemove', g.followMove_), (g.followMove_ = null));
   g.followClick_ && (g.map_.off('click', g.followClick_), (g.followClick_ = null));
   g.panning_ = !1;
@@ -640,11 +953,11 @@ picasa.setMarkerClickThrough_ = function (mk, through) {
   el && (el.style.pointerEvents = through ? 'none' : '');
 };
 picasa.newPlaceMarker = function (a, b) {
-  // a = message text, b = thumbnail URL (both provided by Picasa)
-  picasa.log('newPlaceMarker - a: ' + a + ', b: ' + (b ? String(b).substr(0, 60) : b));
+
   var g = picasa.geoPanelData;
   if (!g || !g.map_) return;
   try {
+    if (g.pinRequestWasDrop_) return picasa.receiveDropPreview(g,b);
     picasa.stopFollowing_();
     var map = g.map_,
       cont = map.getContainer(),
@@ -654,13 +967,14 @@ picasa.newPlaceMarker = function (a, b) {
     if (btn && btn.getBoundingClientRect) {
       var r = btn.getBoundingClientRect(),
         mr = cont.getBoundingClientRect();
-      x = r.left - mr.left + 1.5 * r.width;
-      y = r.top - mr.top + r.height;
+      x = Math.min(cont.clientWidth-9, r.right - mr.left + 16);
+      y = Math.min(cont.clientHeight-3, r.bottom - mr.top);
     }
     var mk = picasa.createSearchMarker(picasa.fromContainerPixelToLatLng(x, y), b, a, '');
     if (!mk) return;
-    // The marker follows the mouse: it must not catch clicks meanwhile.
+
     picasa.setMarkerClickThrough_(mk, !0);
+    picasa.floatPin(g,mk);
     g.followMove_ = function (ev) {
       if (g.searchMarker_ !== mk) return picasa.stopFollowing_();
       var ll = ev.latlng;
@@ -679,12 +993,8 @@ picasa.newPlaceMarker = function (a, b) {
         (g.panning_ = !1);
     };
     g.followClick_ = function (ev) {
-      if (g.searchMarker_ !== mk) return picasa.stopFollowing_();
-      picasa.log('newPlaceMarker - map click: ' + picasa.toUrlValue(ev.latlng));
-      picasa.stopFollowing_();
-      mk.setLatLng(ev.latlng);
-      picasa.setMarkerClickThrough_(mk, !1);
-      picasa.openMarkerInfoWindow(mk, '', a);
+      if (g.searchMarker_!==mk) return picasa.stopFollowing_();
+      picasa.placePin(mk,ev.latlng);
     };
     map.on('mousemove', g.followMove_);
     map.on('click', g.followClick_);
@@ -703,82 +1013,130 @@ picasa.removeSearchMarker = function () {
       (g.infoWindow_.DetachFromMap(), g.infoWindow_.AttachToMap(g.map_)));
 };
 picasa.createSearchMarker = function (a, b, d, c) {
-  // a = position (LatLng), b = thumbnail, d = message, c = address
-  var g = picasa.geoPanelData;
-  if (!g || !g.map_) return null;
-  picasa.removeSearchMarker();
-  // [geotag] a is already a LatLng (the Leaflet port converted it again as a pixel -> NaN)
-  var ll = L.latLng(a);
-  var mk = L.marker(ll, {
-    draggable: !0,
-    icon: g.searchMarkerOptions_.icon,
-    zIndexOffset: 1000
-  }).addTo(g.map_);
-  g.searchMarker_ = mk;
-  g.SetMarkerPicasaData(mk, new picasa$markerData(-1, -1, b, ll, g.currNumSelected_));
-  mk.on('click', function () {
-    picasa.openMarkerInfoWindow(mk, c, d);
-  });
-  mk.on('dragstart', function () {
-    g.infoWindow_.setShow(!1);
-  });
-  mk.on('dragend', function () {
-    picasa.openMarkerInfoWindow(mk, c, d);
-  });
-  return mk;
+  if (picasa.geoPanelData.map_) {
+    picasa.resetEdit();
+    var e = {
+
+      draggable: !0,
+
+      icon: picasa.geoPanelData.searchMarkerOptions_.icon,
+    };
+
+    picasa.geoPanelData.searchMarker_ = L.marker(a, e).addTo(picasa.geoPanelData.map_);
+    a = new picasa$markerData(
+      -1,
+      -1,
+      b,
+      a,
+      picasa.geoPanelData.currNumSelected_
+    );
+    picasa.geoPanelData.SetMarkerPicasaData(
+      picasa.geoPanelData.searchMarker_,
+      a
+    );
+
+    picasa.geoPanelData.searchMarker_.addEventListener(
+      'click',
+      function () {
+        picasa.openMarkerInfoWindow(picasa.geoPanelData.searchMarker_, c, d);
+      }
+    );
+
+    picasa.geoPanelData.searchMarker_.addEventListener(
+      'dragstart',
+      function () {
+        picasa.geoPanelData.infoWindow_.setShow(!1);
+      }
+    );
+
+    picasa.geoPanelData.searchMarker_.addEventListener(
+      'dragend',
+      function () {
+        picasa.openMarkerInfoWindow(picasa.geoPanelData.searchMarker_, c, d);
+      }
+    );
+    return picasa.geoPanelData.searchMarker_;
+  }
 };
 picasa.fromContainerPixelToLatLng = function (a, b) {
-  return picasa.geoPanelData.map_.containerPointToLatLng(L.point(a, b));
+
+  var d = L.point(a, b),
+
+    c = L.latLng(0, 0);
+  picasa.geoPanelData.hiddenOverlay_ &&
+
+    (c = picasa.geoPanelData.map_.containerPointToLatLng(d));
+  return c;
 };
 picasa.fromLatLngToContainerPixel = function (a) {
-  return picasa.geoPanelData.map_.latLngToContainerPoint(a);
-};
 
-// Drag & drop of photos from Picasa onto the map (called by Picasa).
-picasa.beginDragAndDrop = function (a, b) {
-  picasa.log('beginDragAndDrop - ' + a + ', ' + b);
-  try {
-    picasa.geoPanelData.map_ &&
-      picasa.createSearchMarker(picasa.fromContainerPixelToLatLng(a, b), '', '', '');
-  } catch (l) { return showError(l); }
+  var b = L.point(0, 0);
+  picasa.geoPanelData.hiddenOverlay_ &&
+
+    (b = picasa.geoPanelData.map_.latLngToContainerPoint(a));
+  return b;
+};
+picasa.beginDragAndDrop = function (a, b, c, d) {
+  picasa._dndChecksum = c || '';
+  picasa._dndThumburl = d || '';
+  if (picasa.geoPanelData.map_) {
+    var e = picasa.fromContainerPixelToLatLng(a, b);
+    picasa.createSearchMarker(e, picasa._dndThumburl, picasa._dndChecksum, '');
+    document.getElementById('map_canvas').style.opacity = '0.3';
+  }
 };
 picasa.updateDragAndDrop = function (a, b) {
-  try {
-    picasa.geoPanelData.map_ &&
-      picasa.geoPanelData.searchMarker_ &&
-      picasa.geoPanelData.searchMarker_.setLatLng(picasa.fromContainerPixelToLatLng(a, b)); // [geotag] setPosition -> setLatLng
-  } catch (l) { return showError(l); }
+  if (picasa.geoPanelData.map_ && picasa.geoPanelData.searchMarker_) {
+    var d = picasa.fromContainerPixelToLatLng(a, b);
+    picasa.geoPanelData.searchMarker_.setLatLng(d);
+  }
 };
 picasa.endDragAndDrop = function (a, b, d, c, e) {
-  // a = cancelled?, b/d = pixel x/y, c = message, e = thumbnail
-  picasa.log('endDragAndDrop - cancelled: ' + a + ', x: ' + b + ', y: ' + d);
-  try {
-    picasa.geoPanelData.map_ &&
-      (a ?
-        picasa.removeSearchMarker() :
-        null !== picasa.geoPanelData.searchMarker_ &&
-        (picasa.createSearchMarker(picasa.fromContainerPixelToLatLng(b, d), e, c, ''),
-          picasa.openMarkerInfoWindow(picasa.geoPanelData.searchMarker_, '', c)));
-  } catch (l) { return showError(l); }
+  document.getElementById('map_canvas').style.opacity = '1';
+  if (!picasa.geoPanelData.map_) return;
+  if (a) {
+    picasa.resetEdit();
+    return;
+  }
+  if (null !== picasa.geoPanelData.searchMarker_) {
+    var latlng = picasa.fromContainerPixelToLatLng(b, d);
+
+    var thumburl = e || picasa._dndThumburl || '';
+    var checksum = picasa._dndChecksum || '';
+    picasa.createSearchMarker(latlng, thumburl, checksum, '');
+
+    picasa.openMarkerInfoWindow(picasa.geoPanelData.searchMarker_, '', c);
+  }
 };
 picasa.setMapType = function () {};
 picasa.setNumSelected = function (a) {
-  picasa.log('setNumSelected - ' + a);
-  picasa.geoPanelData && (picasa.geoPanelData.currNumSelected_ = a);
+  var g=picasa.geoPanelData;
+  if (!g || a==null || !/^\d+$/.test(String(a).trim())) return;
+  var count=Number(a);
+  if (g.currNumSelected_===count) return;
+  var first=g.currNumSelected_===null, mk=g.searchMarker_;
+  g.currNumSelected_=count;
+  if (first && count && mk && mk.toolbarDrop_) {
+    g.searchMarkerPicasaData_.num_photos_=count;
+    if (g.pendingMarker_===mk && g.infoWindow_.visible_) picasa.openMarkerInfoWindow(mk);
+    return;
+  }
+  if ((g.cancelDrag_ && (!first || !count)) || g.lookupPending_ ||
+      (mk && (mk.searchResult || mk.toolbarDrop_))) picasa.resetEdit();
 };
-// [geotag] Re-entrancy guard: element.click() fires the button's onclick again.
-picasa.notifying_ = !1;
-picasa.notifyPicasa = function (a) {
+picasa.notifyPicasa = function (a, previewOnly) {
   if (picasa.notifying_) return;
+  if (a==='addMarker' && picasa.geoPanelData) {
+    picasa.geoPanelData.pinRequestWasDrop_=previewOnly===true;
+  }
   picasa.notifying_ = !0;
   try {
-    picasa.log('notifyPicasa - ' + a);
     var b = window.WebBrowserPicasaPlugin;
     if (b)
       try {
         b.elementEventNotify(a, 'click');
       } catch (d) {
-        alert(
+        if (!previewOnly) alert(
           'An exception occurred calling plugin. Error name: ' +
           d.name +
           '. Error message: ' +
@@ -792,68 +1150,146 @@ picasa.notifyPicasa = function (a) {
   }
 };
 
-// [geotag] Place search via Nominatim (OpenStreetMap), using JSONP.
-//          Called by Picasa: search(address, message, thumbnail).
-//          Light use only (Nominatim usage policy: max 1 request/second).
-picasa.searchSeq_ = 0;
-picasa.search = function (a, b, d) {
-  picasa.log('search - ' + a);
-  var g = picasa.geoPanelData;
-  if (!g || !g.map_ || !a) return;
-  var errDiv = document.getElementById('searchErrorDiv');
-  errDiv && (errDiv.style.display = 'none');
-  var cbName = '_picasaGeocodeCb' + ++picasa.searchSeq_,
-    script = document.createElement('script'),
-    done = !1,
-    timer = null;
-  var cleanup = function () {
-    timer && clearTimeout(timer);
-    try {
-      delete window[cbName];
-    } catch (e) {
-      window[cbName] = undefined;
+picasa.cs=false;
+// Adapted from ClaudiaLev's manual Nominatim search (discussion #9).
+// Public server policy: https://operations.osmfoundation.org/policies/nominatim/
+// The client limiter works per panel. Enforce the application-wide limit at deployment.
+picasa.osmSearch = (function () {
+  var cache=[], next=0, blocked=false;
+  var publicUrl='https://nominatim.openstreetmap.org/search';
+  function parse(body) {
+    var data=JSON.parse(body);
+    if (!Array.isArray(data)) throw Error('JSON');
+    if (!data.length) return null;
+    var row=data[0],lat=row.lat,lng=row.lon;
+    function valid(n,max) {
+      return (typeof n==='number' || (typeof n==='string' && /^-?\d+(?:\.\d+)?$/.test(n))) &&
+        isFinite(+n) && Math.abs(+n)<=max;
     }
-    script.parentNode && script.parentNode.removeChild(script);
-  };
-  var fail = function (why) {
-    picasa.log('picasa.search - failed: ' + why);
-    errDiv && (errDiv.style.display = 'block');
-  };
-  window[cbName] = function (res) {
-    if (done) return;
-    done = !0;
-    cleanup();
-    try {
-      if (!res || !res.length) return fail('no result');
-      var r = res[0],
-        ll = L.latLng(parseFloat(r.lat), parseFloat(r.lon)),
-        bb = r.boundingbox;
-      g.infoWindow_.setAutoPanning(!1);
-      bb && 4 == bb.length ?
-        g.map_.fitBounds([[parseFloat(bb[0]), parseFloat(bb[2])], [parseFloat(bb[1]), parseFloat(bb[3])]], { maxZoom: 16 }) :
-        g.map_.setView(ll, 14);
-      picasa.createSearchMarker(ll, d, b, r.display_name);
-      null !== g.searchMarker_ && picasa.openMarkerInfoWindow(g.searchMarker_, r.display_name, b);
-      setTimeout(function () {
-        g.infoWindow_.setAutoPanning(!0);
-      }, 2e3);
-    } catch (l) {
-      showError(l);
+    if (!valid(lat,90) || !valid(lng,180)) throw Error('Coordinates');
+    return [+lat,+lng,String(row.display_name||'').slice(0,320)];
+  }
+  return function (query,id,done) {
+    var endpoint=picasa.searchEndpoint, key=endpoint+'\n'+query, i;
+    var req, timer, watchdog, finished=false;
+    for (i=0;i<cache.length;i++) if (cache[i][0]===key) return done(cache[i][1],'');
+    if (blocked) return done(null,'HTTP 403/429');
+    function end(row,reason,abort) {
+      if (finished) return;
+      finished=true;
+      clearTimeout(timer);
+      clearTimeout(watchdog);
+      if (abort && req) try { req.abort(); } catch(ignore) {}
+      picasa.cancelLookup=null;
+      req=null;
+      if (id!==picasa.searchId || reason==='cancel') return;
+      if (!reason) {
+        cache.push([key,row]);
+        if (cache.length>40) cache.shift();
+      }
+      done(row,reason);
     }
+    picasa.cancelLookup=function(){end(null,'cancel',true);};
+    function check() {
+      if (finished) return;
+      var status,row;
+      try {
+        if (req.readyState!==4) {timer=setTimeout(check,40);return;}
+        status=req.status;
+        if (status===403 || status===429) blocked=true;
+        if (status===200) row=parse(req.responseText);
+      } catch(e) {end(null,'network / JSON');return;}
+      if (status!==200) end(null,status?'HTTP '+status:'network');
+      else end(row,'');
+    }
+    function start() {
+      if (finished || id!==picasa.searchId) return;
+      var remaining=next-Date.now();
+      if (remaining>0 && remaining<=1000) {timer=setTimeout(start,remaining);return;}
+      var nativeRequest=endpoint!==publicUrl || /\bPicasa(?:OpenMap|3)?\b/i.test(navigator.userAgent);
+      try {
+        // With a generic file: browser UA, use the Windows HTTP client only
+        // when already permitted. Never send an anonymous public API request.
+        req=nativeRequest ? new XMLHttpRequest() : new ActiveXObject('Msxml2.ServerXMLHTTP.6.0');
+        var url=endpoint+'?format=json&q='+encodeURIComponent(query)+'&limit=1';
+        req.open('GET',url,true);
+        if (!nativeRequest) {
+          req.setRequestHeader('User-Agent','PicasaOpenMap/2.0 (+https://github.com/mpistora/PicasaOpenMap)');
+          req.setRequestHeader('Accept-Language',navigator.language||navigator.userLanguage||'en');
+        }
+        next=Date.now()+1000;
+        req.send();
+      } catch(e) {end(null,!nativeRequest?'MSXML / '+(e.number||e.name):'XHR',true);return;}
+      watchdog=setTimeout(function(){end(null,'timeout',true);},10000);
+      check();
+    }
+    start();
   };
-  timer = setTimeout(function () {
-    if (done) return;
-    done = !0;
-    cleanup();
-    fail('timeout');
-  }, 1e4);
-  script.src =
-    'https://nominatim.openstreetmap.org/search?format=json&limit=1&q=' +
-    encodeURIComponent(a) +
-    '&json_callback=' + cbName;
-  document.getElementsByTagName('head')[0].appendChild(script);
-};
+})();
+picasa.search = function (query, message, thumb) {
+  var g=picasa.geoPanelData;
+  if (!g) return;
+  query=String(query||'').trim();
+  if (g.lookupPending_ && g.pendingQuery_===query) return;
+  picasa.resetEdit();
+  g.pendingQuery_=query;
+  var id=picasa.searchId, cs=picasa.cs;
+  var error=document.getElementById('searchErrorDiv');
+  var forceMap=query.charAt(0)==='@';
+  if (forceMap) query=query.slice(1).trim();
+  // A folder may display many pins with no selected photos.
+  var mapOnly=forceMap || g.currNumSelected_===0 ||
+    (g.currNumSelected_===null && !thumb);
+  g.lookupPending_=true;
 
+  function fail(reason) {
+    if (id!==picasa.searchId) return;
+    g.lookupPending_=false;
+    error.innerText=reason+(cs?'\n(Kliknutím zavřete)':'\n(Click to close)');
+    error.style.display='block';
+  }
+  function show(lat,lng,label) {
+    if (id!==picasa.searchId) return;
+    if (!isFinite(lat) || Math.abs(lat)>90 || !isFinite(lng) || Math.abs(lng)>180)
+      return fail(cs?'Neplatné souřadnice.':'Invalid coordinates.');
+    g.lookupPending_=false;
+    var pos=L.latLng(lat,lng);
+    if (mapOnly) {
+      g.map_.setView(pos,g.map_.getZoom(),{animate:false,reset:true});
+      g.manualView_=true;
+      g.mapOnlyView_=true;
+      return;
+    }
+    g.map_.setView(pos,15,{animate:false});
+    var marker=picasa.createSearchMarker(pos,thumb||'',message,'');
+    id=picasa.searchId;
+    marker.placeLabel=label;
+    marker.searchResult=true;
+    picasa.openMarkerInfoWindow(marker);
+  }
+  var pair=/^([+-]?\d+(?:\.\d+)?)\s*[,; ]\s*([+-]?\d+(?:\.\d+)?)$/.exec(query);
+  if (pair) return show(+pair[1],+pair[2],'');
+  if (!query) return fail(cs?'Zadejte název místa.':'Enter a place.');
+  if (/^local:/i.test(query)) return fail(cs?'Pro online hledání odeberte „local:“ na začátku dotazu.':
+    'Remove the “local:” prefix to search online.');
+  if (query.length>250) return fail(cs?'Zkraťte dotaz na 250 znaků.':'Use at most 250 characters.');
+  if (!picasa.searchEndpoint) return fail(cs?'Vyhledávání adres je vypnuté. Použijte souřadnice.':
+    'Address search is disabled. Try coordinates.');
+  picasa.osmSearch(query,id,function(row,reason) {
+    if (id!==picasa.searchId) return;
+    if (row) {
+      if (!g.osmCredited_) {
+        g.map_.attributionControl.addAttribution(picasa.osmAttribution);
+        g.osmCredited_=true;
+      }
+      return show(row[0],row[1],(row[2]||query)+' · Nominatim');
+    }
+    if (reason) return fail((cs?'Nominatim je nedostupný. ':'Nominatim is unavailable. ')+reason+
+      (cs?'\nZkuste souřadnice.':'\nTry coordinates.'));
+    fail(cs?'Místo nenalezeno. Zkuste doplnit obec nebo stát.':
+      'Place not found. Try adding a town or country.');
+  });
+};
 picasa.ScriptQueueClass = (function () {
   var a = function () {
     var a = null,
@@ -864,10 +1300,9 @@ picasa.ScriptQueueClass = (function () {
         var c = d[0];
         d.shift();
         try {
+
           eval(c);
-        } catch (e) {
-          picasa.log('SubmitQueue - error in: ' + String(c).substr(0, 80) + ' -> ' + e.message);
-        }
+        } catch (e) { showError(e); }
         this.scheduleQueueProcessing();
       }
     };
@@ -884,6 +1319,7 @@ picasa.ScriptQueueClass = (function () {
     };
     this.clear = function () {
       a && clearTimeout(a);
+      a = null;
       d = [];
     };
   };
@@ -910,6 +1346,8 @@ window.beginDragAndDrop = picasa.beginDragAndDrop;
 window.updateDragAndDrop = picasa.updateDragAndDrop;
 window.endDragAndDrop = picasa.endDragAndDrop;
 window.notifyPicasa = picasa.notifyPicasa;
+window.picasaConfirmGeotag = picasa.confirmGeotag;
 window.SubmitQueue = SubmitQueue;
 window.search = picasa.search;
 window.StopQueue = StopQueue;
+
