@@ -5,8 +5,9 @@
   All Rights Reserved
 -->
 <head>
+  <meta http-equiv="X-UA-Compatible" content="IE=edge" />
   <meta http-equiv="content-type" content="text/html; charset=utf-8" />
-  <title>Google Map for Picasa Locations</title>
+  <title>PicasaOpenMap 2.0</title>
   <!-- <link rel="stylesheet" type="text/css" href="picasa_infowindow.css" /> -->
   <style>
     html,
@@ -23,7 +24,7 @@
       border: 1px solid #979797;
     }
     #errorDiv {
-      font-color: black;
+      color: black;
       font-family: arial;
       font-size: 12px;
       position: absolute;
@@ -34,7 +35,7 @@
       overflow-y:auto
     }
     #searchErrorDiv {
-      font-color: black;
+      color: black;
       font-family: Arial;
       font-weight: bold;
       font-size: 12pt;
@@ -54,11 +55,19 @@
       width: 1px;
       height: 1px;
     }
-    #addMarkerDiv {
-      position: absolute;
-      top: 12px;
-      left: 34px;
-    }
+    #addMarkerDiv { display:none; background:white; padding:4px; cursor:pointer }
+    #addMarker { display:block }
+    #errorDiv, #searchErrorDiv { z-index:2000; background:white }
+    #map_canvas { box-sizing:border-box }
+    .leaflet-control-attribution { white-space:normal; max-width:210px }
+    .info_window_bottom_image { box-sizing:border-box; overflow:auto }
+  .pom-moving-pin {pointer-events:none;position:absolute;z-index:1600;width:12px;height:20px}
+  .pom-address {font:12px/1.25 Arial;white-space:normal;word-wrap:break-word;margin:3px 4px}
+  .pom-popup {text-align:center;white-space:normal;padding:3px}
+  .pom-popup button {margin:3px 2px}
+  .pom-popup img {max-width:100%}
+  .pom-bubble-anchor {position:absolute;top:0;left:0;width:0;height:0;z-index:1050}
+
 /* picasa_infowindow.css file did not load on some computers via the link tag, so we will insert it here */ 
 a {
   text-decoration:none;
@@ -129,9 +138,12 @@ a img { border: none ; }
   width:50px;
   height:100%;
 }
+    #searchErrorDiv {height:auto;min-height:64px;padding:12px 6px;white-space:pre-line;font-size:14px;cursor:pointer}
+  .tile-warning {width:160px;color:#963418;white-space:normal}
+  .leaflet-control-layers-expanded {max-width:230px;font:12px/1.6 Arial,sans-serif}
+  .leaflet-control-layers-list {overflow-x:hidden}
+  .leaflet-control-layers-selector {vertical-align:middle;top:0}
   </style>
-  <!-- <script type="text/javascript" src="https://cdnjs.cloudflare.com/ajax/libs/webcomponentsjs/2.0.0/webcomponents-bundle.js"></script> -->
-  <!-- <script type="text/javascript" src="https://maps.googleapis.com/maps/api/js?client=google-picasa-client&sensor=false&v=3.53"></script> -->
   <link rel="stylesheet" href="leaflet.css" />
   <script src="leaflet.js"></script>
   <script type="text/javascript" src="picasa_geopanel_bin_v3.js"></script>
@@ -139,12 +151,19 @@ a img { border: none ; }
 <body>
   <div id="map_canvas"></div>
   <div id="addMarkerDiv"><img id="addMarker" src="addmarker.png" alt="Add a new place for the currently selected photos" ondragstart="return false" onselectstart="return false" onclick="picasa.notifyPicasa('addMarker');"></div>
-  <div id="errorDiv" style="display:none">Picasa failed to initialize Google Maps.
+  <div id="errorDiv" style="display:none">Picasa failed to initialize the Places map.
     Please make sure that you are connected to the Internet.</div>
   <div id="searchErrorDiv" style="display:none" onclick="document.getElementById('searchErrorDiv').style.display = 'none';">
     <br />Sorry, search failed.<br />Please try a different address.<br /><br />(Click to close)
   </div>
   <div id="hiddenDiv" style="display:none" checksum="-1" markindex="-1" latlng=""></div>
+  <script>
+    if (!window.L || !window.initialize) {
+      var err = document.getElementById('errorDiv');
+      err.innerText = 'PicasaOpenMap: check local files and IE11 emulation (11001).';
+      err.style.display = 'block';
+    }
+  </script>
 </body>
 </html>
 
